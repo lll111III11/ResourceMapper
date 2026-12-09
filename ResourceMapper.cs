@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using CommandSystem;
 using HarmonyLib;
@@ -27,7 +28,7 @@ namespace ResourceMapper
         public override string Name { get { return "ResourceMapper"; } }
         public override string Description { get { return "试行版"; } }
         public override string Author { get { return "lll111III11"; } }
-        public override Version Version { get { return new Version(0, 1, 0, 0); } }
+        public override Version Version { get { return new Version(0, 1, 1, 0); } }
         public override Version RequiredApiVersion { get { return LabApiProperties.CurrentVersion; } }
 
         public override void Enable()
@@ -87,6 +88,7 @@ namespace ResourceMapper
         public string Name;
         public int Id;
         public string Source;
+        public Object Object;
     }
 
     public static class ResourceMap
@@ -154,7 +156,8 @@ namespace ResourceMapper
                 Type = type,
                 Name = obj.name,
                 Id = obj.GetInstanceID(),
-                Source = source
+                Source = source,
+                Object = obj
             };
         }
 
@@ -279,6 +282,286 @@ namespace ResourceMapper
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             return path;
         }
+
+        /// <summary>按过滤词导出 Mesh / Texture2D / TextAsset / AudioClip 到指定目录。</summary>
+        public static string Extract(string filter, string directory, out int files, out int skipped)
+        {
+            files = 0;
+            skipped = 0;
+            Directory.CreateDirectory(directory);
+
+            List<ResourceEntry> candidates;
+            lock (Gate)
+            {
+                candidates = Entries.Values
+                    .Where(e => Match(e, filter))
+                    .OrderBy(e => e.Type).ThenBy(e => e.Path)
+                    .Take(600).ToList();
+            }
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                ResourceEntry entry = candidates[i];
+                Object obj = entry.Object;
+                if (obj == null)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                string baseName = SafeFileName(entry.Path) + "_" + entry.Id.ToString(CultureInfo.InvariantCulture);
+                try
+                {
+                    Mesh mesh = obj as Mesh;
+                    if (mesh != null)
+                    {
+                        WriteObj(mesh, Path.Combine(directory, baseName + ".obj"));
+                        files++;
+                        continue;
+                    }
+
+                    Texture2D texture = obj as Texture2D;
+                    if (texture != null)
+                    {
+                        if (!texture.isReadable) throw new InvalidOperationException("texture not readable");
+                        File.WriteAllBytes(Path.Combine(directory, baseName + ".png"), texture.EncodeToPNG());
+                        files++;
+                        continue;
+                    }
+
+                    TextAsset text = obj as TextAsset;
+                    if (text != null)
+                    {
+                        File.WriteAllBytes(Path.Combine(directory, baseName + ".txt"), text.bytes);
+                        files++;
+                        continue;
+                    }
+
+                    AudioClip clip = obj as AudioClip;
+                    if (clip != null)
+                    {
+                        WriteWav(clip, Path.Combine(directory, baseName + ".wav"));
+                        files++;
+                        continue;
+                    }
+
+                    skipped++;
+                }
+                catch
+                {
+                    skipped++;
+                }
+            }
+            return directory;
+        }
+
+        private static bool Match(ResourceEntry entry, string filter)
+        {
+            if (string.IsNullOrEmpty(filter)) return true;
+            return (entry.Path ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   (entry.Type ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   (entry.Name ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static void WriteObj(Mesh mesh, string path)
+        {
+            if (!mesh.isReadable) throw new InvalidOperationException("mesh not readable");
+            Vector3[] vertices = mesh.vertices;
+            Vector2[] uvs = mesh.uv;
+            Vector3[] normals = mesh.normals;
+            int[] triangles = mesh.triangles;
+            bool hasUv = uvs.Length == vertices.Length;
+            bool hasNormal = normals.Length == vertices.Length;
+
+            using (var writer = new StreamWriter(path, false, new UTF8Encoding(false)))
+            {
+                writer.WriteLine("o " + mesh.name);
+                for (int i = 0; i < vertices.Length; i++)
+                {
+                    writer.WriteLine("v " + F(vertices[i].x) + " " + F(vertices[i].y) + " " + F(vertices[i].z));
+                }
+                if (hasUv)
+                {
+                    for (int i = 0; i < uvs.Length; i++)
+                    {
+                        writer.WriteLine("vt " + F(uvs[i].x) + " " + F(uvs[i].y));
+                    }
+                }
+                if (hasNormal)
+                {
+                    for (int i = 0; i < normals.Length; i++)
+                    {
+                        writer.WriteLine("vn " + F(normals[i].x) + " " + F(normals[i].y) + " " + F(normals[i].z));
+                    }
+                }
+                for (int i = 0; i + 2 < triangles.Length; i += 3)
+                {
+                    int a = triangles[i] + 1;
+                    int b = triangles[i + 1] + 1;
+                    int c = triangles[i + 2] + 1;
+                    if (hasUv && hasNormal) writer.WriteLine("f " + a + "/" + a + "/" + a + " " + b + "/" + b + "/" + b + " " + c + "/" + c + "/" + c);
+                    else if (hasUv) writer.WriteLine("f " + a + "/" + a + " " + b + "/" + b + " " + c + "/" + c);
+                    else writer.WriteLine("f " + a + " " + b + " " + c);
+                }
+            }
+        }
+
+        private static void WriteWav(AudioClip clip, string path)
+        {
+            int channels = clip.channels;
+            int frequency = clip.frequency;
+            int sampleCount = clip.samples;
+            float[] data = new float[sampleCount * channels];
+            if (!clip.GetData(data, 0)) throw new InvalidOperationException("audio not readable");
+
+            using (var writer = new BinaryWriter(File.Open(path, FileMode.Create)))
+            {
+                int dataBytes = data.Length * 2;
+                WriteAscii(writer, "RIFF");
+                writer.Write(36 + dataBytes);
+                WriteAscii(writer, "WAVE");
+                WriteAscii(writer, "fmt ");
+                writer.Write(16);
+                writer.Write((short)1);
+                writer.Write((short)channels);
+                writer.Write(frequency);
+                writer.Write(frequency * channels * 2);
+                writer.Write((short)(channels * 2));
+                writer.Write((short)16);
+                WriteAscii(writer, "data");
+                writer.Write(dataBytes);
+                for (int i = 0; i < data.Length; i++)
+                {
+                    float value = Math.Max(-1f, Math.Min(1f, data[i]));
+                    writer.Write((short)Math.Round(value * 32767f));
+                }
+            }
+        }
+
+        private static void WriteAscii(BinaryWriter writer, string text)
+        {
+            writer.Write(Encoding.ASCII.GetBytes(text));
+        }
+
+        private static string F(float value)
+        {
+            return value.ToString("0.######", CultureInfo.InvariantCulture);
+        }
+
+        private static string SafeFileName(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "resource";
+            var sb = new StringBuilder();
+            for (int i = 0; i < text.Length && sb.Length < 80; i++)
+            {
+                char c = text[i];
+                if (char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.') sb.Append(c);
+                else sb.Append('_');
+            }
+            return sb.Length == 0 ? "resource" : sb.ToString();
+        }
+
+        /// <summary>导出匹配类型的反射签名（类型/字段/属性/方法），作为“小部分代码”。</summary>
+        public static string ExportCode(string filter, string directory, out int typeCount)
+        {
+            typeCount = 0;
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "code-signatures.txt");
+            var sb = new StringBuilder();
+            sb.AppendLine("# ResourceMapper code signatures");
+            sb.AppendLine("# filter=" + filter);
+            sb.AppendLine("# generated=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            sb.AppendLine();
+
+            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int a = 0; a < assemblies.Length && typeCount < 80; a++)
+            {
+                Assembly assembly = assemblies[a];
+                Type[] types;
+                try
+                {
+                    types = assembly.GetTypes();
+                }
+                catch (ReflectionTypeLoadException ex)
+                {
+                    types = ex.Types.Where(t => t != null).ToArray();
+                }
+                catch
+                {
+                    continue;
+                }
+
+                for (int t = 0; t < types.Length && typeCount < 80; t++)
+                {
+                    Type type = types[t];
+                    string fullName = type.FullName ?? type.Name;
+                    if (fullName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                    typeCount++;
+                    sb.AppendLine("// " + assembly.GetName().Name + " :: " + fullName);
+                    sb.AppendLine("type " + TypeName(type) + " " + fullName);
+                    WriteMembers(sb, type);
+                    sb.AppendLine();
+                }
+            }
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            return path;
+        }
+
+        private static void WriteMembers(StringBuilder sb, Type type)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static |
+                                       BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            try
+            {
+                FieldInfo[] fields = type.GetFields(flags);
+                for (int i = 0; i < fields.Length && i < 120; i++)
+                {
+                    sb.AppendLine("  field " + TypeName(fields[i].FieldType) + " " + fields[i].Name);
+                }
+                PropertyInfo[] properties = type.GetProperties(flags);
+                for (int i = 0; i < properties.Length && i < 120; i++)
+                {
+                    sb.AppendLine("  prop " + TypeName(properties[i].PropertyType) + " " + properties[i].Name);
+                }
+                MethodInfo[] methods = type.GetMethods(flags);
+                for (int i = 0; i < methods.Length && i < 120; i++)
+                {
+                    MethodInfo method = methods[i];
+                    if (method.IsSpecialName) continue;
+                    ParameterInfo[] parameters = method.GetParameters();
+                    var args = new StringBuilder();
+                    for (int p = 0; p < parameters.Length; p++)
+                    {
+                        if (p > 0) args.Append(", ");
+                        args.Append(TypeName(parameters[p].ParameterType)).Append(' ').Append(parameters[p].Name);
+                    }
+                    sb.AppendLine("  method " + TypeName(method.ReturnType) + " " + method.Name + "(" + args + ")");
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static string TypeName(Type type)
+        {
+            if (type == null) return "void";
+            if (!type.IsGenericType) return type.Name;
+            string name = type.Name;
+            int tick = name.IndexOf('`');
+            if (tick >= 0) name = name.Substring(0, tick);
+            Type[] args = type.GetGenericArguments();
+            var sb = new StringBuilder(name);
+            sb.Append('<');
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(TypeName(args[i]));
+            }
+            sb.Append('>');
+            return sb.ToString();
+        }
     }
 
     [HarmonyPatch(typeof(Resources), "Load", new Type[] { typeof(string) })]
@@ -328,7 +611,7 @@ namespace ResourceMapper
     {
         public string Command { get { return "resourcemap"; } }
         public string[] Aliases { get { return new[] { "resmap", "rmap" }; } }
-        public string Description { get { return "试行版：映射游戏内资源/属性并列出路径（仅服务器控制台）"; } }
+        public string Description { get { return "试行版：映射并反向提取游戏内资源（仅服务器控制台）"; } }
         public string[] Usage
         {
             get
@@ -340,6 +623,8 @@ namespace ResourceMapper
                     "types                   按类型统计数量",
                     "patches                 查看补丁记录到的 Resources/AssetBundle 路径",
                     "export                  导出 resources.txt 到 configs/<端口>/ResourceMapper",
+                    "extract <过滤词> [目录]   导出模型 .obj / 贴图 .png / 文本 / 音频 .wav",
+                    "code <过滤词> [目录]      导出匹配类型的方法签名（小部分代码）",
                     "clear                   清空当前映射",
                     "help                    显示帮助"
                 };
@@ -418,6 +703,40 @@ namespace ResourceMapper
                         response = "已导出：" + path;
                         return true;
                     }
+                    case "extract":
+                    {
+                        if (arguments.Count < 2 || string.IsNullOrEmpty(arguments.At(1)))
+                        {
+                            response = "用法：resourcemap extract <过滤词> [输出目录]；过滤词例如 mesh、SCP、Texture。";
+                            return false;
+                        }
+                        if (ResourceMap.Count == 0) ResourceMap.Scan();
+                        string filter = arguments.At(1);
+                        string dir = arguments.Count > 2
+                            ? arguments.At(2)
+                            : Path.Combine(ResourceMapperPlugin.DataDirectory(), "extracted");
+                        int files;
+                        int skipped;
+                        ResourceMap.Extract(filter, dir, out files, out skipped);
+                        response = "已提取 " + files + " 个文件，跳过 " + skipped + " 个（不可读/不支持）。目录：" + dir;
+                        return true;
+                    }
+                    case "code":
+                    {
+                        if (arguments.Count < 2 || string.IsNullOrEmpty(arguments.At(1)))
+                        {
+                            response = "用法：resourcemap code <类型过滤词> [输出目录]；例如 code Player、code Inventory。";
+                            return false;
+                        }
+                        string filter = arguments.At(1);
+                        string dir = arguments.Count > 2
+                            ? arguments.At(2)
+                            : Path.Combine(ResourceMapperPlugin.DataDirectory(), "code");
+                        int types;
+                        string path = ResourceMap.ExportCode(filter, dir, out types);
+                        response = "已导出 " + types + " 个类型的签名：" + path;
+                        return true;
+                    }
                     case "clear":
                         ResourceMap.Reset();
                         response = "已清空 ResourceMapper 映射。";
@@ -439,7 +758,9 @@ namespace ResourceMapper
             var sb = new StringBuilder();
             sb.AppendLine("ResourceMapper 试行版 · 仅服务器控制台");
             sb.AppendLine("resourcemap scan | list [过滤] [页码] | types | patches | export | clear");
-            sb.AppendLine("作用：映射当前已加载的游戏资源/对象，列出层级路径与数量；不修改游戏状态。");
+            sb.AppendLine("resourcemap extract <过滤词> [目录]  导出模型/贴图/文本/音频");
+            sb.AppendLine("resourcemap code <过滤词> [目录]     导出类型/方法签名（小部分代码）");
+            sb.AppendLine("作用：映射当前已加载的游戏资源/对象，并在原地提取可读资源；不修改游戏状态。");
             return sb.ToString();
         }
     }

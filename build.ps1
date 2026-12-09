@@ -25,6 +25,7 @@ $refs = @(
   'mscorlib', 'netstandard', 'System', 'System.Core',
   'Assembly-CSharp', 'LabApi', 'CommandSystem.Core', '0Harmony',
   'UnityEngine.CoreModule', 'UnityEngine.AssetBundleModule',
+  'UnityEngine.AudioModule', 'UnityEngine.ImageConversionModule',
   'Mirror', 'NorthwoodLib'
 )
 

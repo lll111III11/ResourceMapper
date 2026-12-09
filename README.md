@@ -2,19 +2,23 @@
 
 **试行版**
 
-通过映射当前已加载的 Unity 对象/资源，并用 Harmony 记录 `Resources.Load` / `AssetBundle.LoadAsset` 调用，列出路径、类型与数量。
+制作很简单：内置内存/实例映射、Harmony 补丁与 LabAPI 依赖，在服务器进程内原地反向扒出已加载的游戏资源（模型、贴图、文本、音频等），并提取资源映射与路径。
+
+需要时可用指令 + 路径，把资源文件以及小部分代码（类型/方法签名）导出到指定目录。
 
 仅在服务器控制台注册指令，不修改游戏状态。
 
 ## 命令
 
 ```text
-resourcemap scan                 扫描并建立映射
-resourcemap list [过滤词] [页码] 列出路径与实例 ID
-resourcemap types                按类型统计数量
-resourcemap patches              查看补丁记录的加载路径
-resourcemap export               导出 resources.txt
-resourcemap clear                清空映射
+resourcemap scan                       扫描并建立资源映射
+resourcemap list [过滤词] [页码]       列出路径与实例 ID
+resourcemap types                      按类型统计数量
+resourcemap patches                    查看补丁记录的加载路径
+resourcemap export                     导出 resources.txt
+resourcemap extract <过滤词> [目录]    导出模型 .obj / 贴图 .png / 文本 / 音频 .wav
+resourcemap code <过滤词> [目录]       导出匹配类型的字段/属性/方法签名
+resourcemap clear                      清空映射
 ```
 
 别名：`resmap`、`rmap`。
